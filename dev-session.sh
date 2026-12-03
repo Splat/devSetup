@@ -179,11 +179,14 @@ start_task() {
   [ "$existing" -eq 1 ] && cmd="$agent --continue"
   [ "$existing" -eq 1 ] && [ "$agent" != "opencode" ] && cmd="$agent --continue || $agent"
 
-  local agent_pane shell_pane
+  local agent_pane shell_pane git_pane
   agent_pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$TASK_SESSION:" -n "$win" -c "$wt")"
-  shell_pane="$(tmux split-window -h -l 30% -P -F '#{pane_id}' -t "$agent_pane" -c "$wt")"
+  shell_pane="$(tmux split-window -h -l 40% -P -F '#{pane_id}' -t "$agent_pane" -c "$wt")"
+  git_pane="$(tmux split-window -v -l 50% -P -F '#{pane_id}' -t "$shell_pane" -c "$wt")"
   tmux select-pane -t "$agent_pane" -T "$agent"
   tmux select-pane -t "$shell_pane" -T "shell"
+  tmux select-pane -t "$git_pane" -T "git"
+  tmux send-keys -t "$git_pane" 'command -v lazygit &>/dev/null && lazygit' Enter
   tmux select-pane -t "$agent_pane"
   tmux set-option -w -t "$agent_pane" monitor-silence "$IDLE_SECS"
   tmux send-keys -t "$agent_pane" "$cmd" Enter

@@ -148,9 +148,17 @@ run_dev_session() {
 
 # The agent shown in the right slot lives in the ai window; its home window
 # holds the placeholder shell meanwhile. Swapping back restores both.
+# cd the placeholder shell (only if it sits at a prompt) so it is in the right directory
+placeholder_cd() {
+  case "$(tmux display-message -p -t "$PLACEHOLDER" '#{pane_current_command}' 2>/dev/null)" in
+    zsh|bash|sh|-zsh|-bash) tmux send-keys -t "$PLACEHOLDER" " cd $(printf '%q' "$1") && clear" Enter ;;
+  esac
+}
+
 unshow() {
   if [ -n "$SHOWN_PANE" ]; then
     tmux swap-pane -d -s "$SHOWN_PANE" -t "$PLACEHOLDER" 2>/dev/null || true
+    placeholder_cd "$START_DIR"
   fi
   SHOWN=""; SHOWN_PANE=""
 }
@@ -172,7 +180,7 @@ show_task() {
     [ -n "$PLACEHOLDER" ] || { MSG="no right pane to swap into"; return 0; }
   fi
   unshow
-  tmux swap-pane -d -s "$agent_pane" -t "$PLACEHOLDER" && SHOWN="$n" && SHOWN_PANE="$agent_pane"
+  tmux swap-pane -d -s "$agent_pane" -t "$PLACEHOLDER" && SHOWN="$n" && SHOWN_PANE="$agent_pane" && placeholder_cd "$REPO_ROOT/.worktrees/$n"
   tmux select-pane -t "$agent_pane" 2>/dev/null || true
 }
 
