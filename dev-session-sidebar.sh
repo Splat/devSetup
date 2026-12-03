@@ -28,9 +28,11 @@ REFRESH_SECS=2
 
 BOLD=$'\e[1m'; DIM=$'\e[90m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; RESET=$'\e[0m'
 
-REPO_ROOT=""
+REPO_ROOT=""; PREFIX=""
 if common="$(git -C "$START_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
   REPO_ROOT="$(dirname "$common")"
+  # A session started in a repo subfolder works in the same subfolder of each worktree
+  PREFIX="$(git -C "$START_DIR" rev-parse --show-prefix 2>/dev/null)"
 fi
 
 RULE='────────────────────────────────────────────────────────────'
@@ -41,9 +43,20 @@ LAST_RC=0
 SHOWN=""; SHOWN_PANE=""; PLACEHOLDER=""
 NAMES=(); LINES2=()
 
-cleanup() { printf '\e[?25h'; }
+# Keys typed while the sidebar is busy (collecting state) are buffered by the tty;
+# with echo on they would print into the pane, so keep echo off for our lifetime.
+SAVED_STTY="$(stty -g 2>/dev/null || true)"
+cleanup() {
+  printf '\e[?25h'
+  [ -z "$SAVED_STTY" ] || stty "$SAVED_STTY" 2>/dev/null || true
+}
 trap cleanup EXIT
-trap 'last_frame=""' WINCH
+refresh_cols() {
+  COLS="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_width}' 2>/dev/null || echo 28)"
+}
+trap 'last_frame=""; refresh_cols' WINCH
+stty -echo -icanon min 1 time 0 2>/dev/null || true
+refresh_cols
 printf '\e[?25l'
 
 # Fills NAMES (task names) and LINES2 (second display line per task)
@@ -87,8 +100,7 @@ collect() {
 }
 
 build_frame() {
-  local i cols
-  cols="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_width}' 2>/dev/null || echo 28)"
+  local i cols="$COLS"
   FRAME="  ${BOLD}AI tasks${RESET}"$'\n'"  ${DIM}${RULE:0:$((cols - 4))}${RESET}"$'\n'
 
   if [ -z "$REPO_ROOT" ]; then
@@ -134,7 +146,9 @@ prompt() {
   local rows
   rows="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_height}' 2>/dev/null || echo 24)"
   printf '\e[%d;1H\e[K\e[?25h' "$rows"
+  stty echo icanon 2>/dev/null || true
   IFS= read -r -e -p "  $1" REPLY || REPLY=""
+  stty -echo -icanon min 1 time 0 2>/dev/null || true
   printf '\e[?25l'
   last_frame=""
 }
@@ -180,7 +194,7 @@ show_task() {
     [ -n "$PLACEHOLDER" ] || { MSG="no right pane to swap into"; return 0; }
   fi
   unshow
-  tmux swap-pane -d -s "$agent_pane" -t "$PLACEHOLDER" && SHOWN="$n" && SHOWN_PANE="$agent_pane" && placeholder_cd "$REPO_ROOT/.worktrees/$n"
+  tmux swap-pane -d -s "$agent_pane" -t "$PLACEHOLDER" && SHOWN="$n" && SHOWN_PANE="$agent_pane" && placeholder_cd "$REPO_ROOT/.worktrees/$n/$PREFIX"
   tmux select-pane -t "$agent_pane" 2>/dev/null || true
 }
 
@@ -211,8 +225,11 @@ end_task() {
   esac
 }
 
+# State is re-collected on the idle tick and after actions that change it, but not
+# on plain navigation, so j/k and Enter respond immediately even on a busy machine.
+need_collect=1
 while true; do
-  collect
+  if [ "$need_collect" -eq 1 ]; then collect; need_collect=0; fi
   build_frame
   draw
 
@@ -236,17 +253,19 @@ while true; do
     esac
     [ "$action" = "" ] || [ "$action" = new ] || [ "$action" = end ] || MSG=""
     case "$action" in
-      new) new_task ;;
-      end) end_task ;;
+      new) new_task; need_collect=1 ;;
+      end) end_task; need_collect=1 ;;
       down) [ "$sel" -lt $((${#NAMES[@]} - 1)) ] && sel=$((sel + 1)) ;;
       up) [ "$sel" -gt 0 ] && sel=$((sel - 1)) ;;
-      refresh) last_frame="" ;;
+      refresh) last_frame=""; need_collect=1 ;;
       enter)
         if [ "${#NAMES[@]}" -gt 0 ]; then
-          n="${NAMES[$sel]}"
-          show_task "$n"
+          show_task "${NAMES[$sel]}"
+          need_collect=1
         fi
         ;;
     esac
+  else
+    need_collect=1
   fi
 done

@@ -64,7 +64,9 @@ Session management:
 ```bash
 dev-session                 # create/attach "dev-<current folder name>"
 dev-session myproj          # create/attach "dev-myproj"
-dev-session --refresh       # add missing windows to a running session (keeps existing ones)
+dev-session --refresh       # add missing windows to a running session (keeps existing ones);
+                            # inside tmux it targets the current session, outside it uses this folder's name
+                            # (or pass a name: dev-session --refresh ironwing-pipeline)
 dev-session --task fix-login            # new git worktree + window running claude
 dev-session --task fix-login opencode   # ...or copilot / opencode
 dev-session --task-done fix-login       # remove the worktree and window (branch kept)
