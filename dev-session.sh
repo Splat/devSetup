@@ -8,6 +8,8 @@
 #   ./dev-session.sh --kill [session-name]
 #   ./dev-session.sh --kill-all
 #   ./dev-session.sh --refresh [session-name] [project-root]
+#   ./dev-session.sh --task <name> [claude|copilot|opencode]
+#   ./dev-session.sh --task-done <name>
 #   ./dev-session.sh --help
 #
 # If a session already exists, attaches to it.
@@ -26,7 +28,14 @@ Options:
   --kill [name]       Kill a session (name resolved like below; default: current folder's)
   --kill-all          Kill all dev sessions ("dev" and "dev-*")
   --refresh [name]    Add any missing layout windows to a running session
+                      (inside tmux with no name: the session you are in)
                       without touching existing windows or processes
+  --task <name> [agent]
+                      Create a git worktree (.worktrees/<name>, branch task/<name>,
+                      based on the current branch) and open a window for it in the
+                      running session with an agent: claude (default), copilot, opencode
+  --task-done <name>  Remove that worktree and window (refuses if it has uncommitted
+                      changes; the branch is kept)
   --help              Show this help message
 
 Arguments:
@@ -45,6 +54,9 @@ Examples:
   dev-session.sh --kill                    # Kills the current folder's session
   dev-session.sh --kill-all                # Kills "dev" and every "dev-*" session
   dev-session.sh --refresh                 # Adds missing windows (e.g. opencode) to the running session
+  dev-session.sh --task fix-login          # New worktree + window running claude
+  dev-session.sh --task fix-login opencode # Same, with opencode
+  dev-session.sh --task-done fix-login     # Remove the worktree and window
   dev-session.sh --help                    # Shows this help
 
 EOF
@@ -97,6 +109,125 @@ kill_all_sessions() {
   [ "$found" -eq 1 ] || echo "No dev sessions to kill."
 }
 
+# ── Task worktrees ────────────────────────────────────────────────────────────
+# Sets REPO_ROOT, GIT_COMMON and TASK_SESSION for --task / --task-done.
+task_context() {
+  GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || {
+    echo "Error: not inside a git repository." >&2
+    exit 1
+  }
+  REPO_ROOT="$(dirname "$GIT_COMMON")"
+  if [ -n "${TMUX:-}" ]; then
+    TASK_SESSION="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{session_name}')"
+  else
+    TASK_SESSION="$(resolve_session "$(dir_session_name "$REPO_ROOT")")"
+  fi
+  if ! tmux has-session -t "=$TASK_SESSION" 2>/dev/null; then
+    echo "Error: session '$TASK_SESSION' is not running. Start it with dev-session first." >&2
+    exit 1
+  fi
+}
+
+check_task_name() {
+  if [[ ! "${1:-}" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]]; then
+    echo "Error: task name must be letters, digits, '.', '_' or '-' (got '${1:-}')." >&2
+    exit 1
+  fi
+}
+
+# tmux treats '.' and ':' specially in targets
+task_window_name() { echo "t-${1//[.:]/_}"; }
+
+task_window_id() {
+  tmux list-windows -t "=$TASK_SESSION" -F '#{window_id} #{window_name}' |
+    awk -v n="$1" '$2 == n { print $1; exit }'
+}
+
+start_task() {
+  local name="${1:-}" agent="${2:-claude}"
+  check_task_name "$name"
+  case "$agent" in
+    claude|copilot|opencode) ;;
+    *) echo "Error: agent must be claude, copilot or opencode (got '$agent')." >&2; exit 1 ;;
+  esac
+  task_context
+
+  local wt="$REPO_ROOT/.worktrees/$name" branch="task/$name" win existing=0 wid
+  win="$(task_window_name "$name")"
+
+  wid="$(task_window_id "$win")"
+  if [ -n "$wid" ]; then
+    tmux select-window -t "$wid"
+    echo "Task '$name' already has a window; selected it."
+    return
+  fi
+
+  if [ -d "$wt" ]; then
+    existing=1
+  else
+    mkdir -p "$REPO_ROOT/.worktrees" "$GIT_COMMON/info"
+    grep -qxF '.worktrees/' "$GIT_COMMON/info/exclude" 2>/dev/null ||
+      echo '.worktrees/' >> "$GIT_COMMON/info/exclude"
+    if git show-ref --verify --quiet "refs/heads/$branch"; then
+      git worktree add "$wt" "$branch"
+    else
+      git worktree add -b "$branch" "$wt" HEAD
+    fi
+  fi
+
+  # A fresh worktree has no conversation to resume
+  local cmd="$agent"
+  [ "$existing" -eq 1 ] && cmd="$agent --continue"
+  [ "$existing" -eq 1 ] && [ "$agent" != "opencode" ] && cmd="$agent --continue || $agent"
+
+  # If the session was started in a subfolder of the repo, work in the same subfolder
+  local sp prefix wtdir="$wt"
+  sp="$(tmux display-message -p -t "=$TASK_SESSION:" '#{session_path}' 2>/dev/null)"
+  if [ -d "$sp" ] && [ "$(git -C "$sp" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$GIT_COMMON" ]; then
+    prefix="$(git -C "$sp" rev-parse --show-prefix 2>/dev/null)"
+    [ -z "$prefix" ] || [ ! -d "$wt/$prefix" ] || wtdir="$wt/$prefix"
+  fi
+
+  local agent_pane shell_pane git_pane
+  agent_pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$TASK_SESSION:" -n "$win" -c "$wtdir")"
+  shell_pane="$(tmux split-window -h -l 40% -P -F '#{pane_id}' -t "$agent_pane" -c "$wtdir")"
+  git_pane="$(tmux split-window -v -l 50% -P -F '#{pane_id}' -t "$shell_pane" -c "$wtdir")"
+  tmux select-pane -t "$agent_pane" -T "$agent"
+  tmux select-pane -t "$shell_pane" -T "shell"
+  tmux select-pane -t "$git_pane" -T "git"
+  tmux send-keys -t "$git_pane" 'command -v lazygit &>/dev/null && lazygit' Enter
+  tmux select-pane -t "$agent_pane"
+  tmux set-option -w -t "$agent_pane" monitor-silence "$IDLE_SECS"
+  tmux send-keys -t "$agent_pane" "$cmd" Enter
+
+  echo "Task '$name': worktree $wt (branch $branch), window '$win' running $agent."
+}
+
+finish_task() {
+  local name="${1:-}"
+  check_task_name "$name"
+  task_context
+
+  local wt="$REPO_ROOT/.worktrees/$name" wid
+  if [ ! -d "$wt" ]; then
+    echo "Error: no worktree at $wt." >&2
+    exit 1
+  fi
+  if [ -n "$(git -C "$wt" status --porcelain)" ]; then
+    echo "Error: '$name' has uncommitted changes. Commit or discard them first." >&2
+    exit 1
+  fi
+
+  git worktree remove "$wt"
+  echo "Removed worktree $wt. Branch task/$name was kept."
+
+  # Last: this may be the window the command is running in
+  wid="$(task_window_id "$(task_window_name "$name")")"
+  [ -z "$wid" ] || tmux kill-window -t "$wid"
+}
+
+IDLE_SECS="${DEV_SESSION_IDLE_SECS:-20}"   # seconds of silence before an agent window is flagged
+
 # ── Parse arguments ───────────────────────────────────────────────────────────
 case "${1:-}" in
   --help)
@@ -115,12 +246,26 @@ case "${1:-}" in
     kill_all_sessions
     exit 0
     ;;
+  --task)
+    start_task "${2:-}" "${3:-claude}"
+    exit 0
+    ;;
+  --task-done)
+    finish_task "${2:-}"
+    exit 0
+    ;;
 esac
 
 REFRESH=0
 if [ "${1:-}" = "--refresh" ]; then
   REFRESH=1
   shift
+  # Inside tmux with no arguments, refresh the session we are in (not one guessed
+  # from the current folder, which may differ if this pane has cd'd elsewhere)
+  if [ $# -eq 0 ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
+    set -- "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" \
+           "$(tmux display-message -p -t "$TMUX_PANE" '#{session_path}')"
+  fi
 fi
 
 # Parse session name and project root
@@ -161,6 +306,12 @@ tmux_cmd() {
 # ── Already exists? Attach (or refresh missing windows first) ─────────────────
 SESSION_EXISTS=0
 tmux has-session -t "=$SESSION" 2>/dev/null && SESSION_EXISTS=1
+
+if [ "$SESSION_EXISTS" -eq 0 ] && [ "$REFRESH" -eq 1 ]; then
+  echo "Error: session '$SESSION' is not running, so there is nothing to refresh." >&2
+  echo "Run: dev-session --refresh <name>   (see: dev-session --list)" >&2
+  exit 1
+fi
 
 if [ "$SESSION_EXISTS" -eq 1 ] && [ "$REFRESH" -eq 0 ]; then
   echo "Session '$SESSION' exists — attaching."
@@ -285,6 +436,34 @@ build_debug() {
   tmux select-pane  -t "$SESSION:debug.top"
 }
 
+# ── Window: AI (task sidebar) ─────────────────────────────────────────────────
+#
+#  ┌────────┬────────────────────────────┐
+#  │ tasks  │                            │
+#  │ (list  │   shell (placeholder for   │
+#  │  of    │   the selected agent)      │
+#  │ worktrees)                          │
+#  └────────┴────────────────────────────┘
+#
+build_ai() {
+  local sidebar here
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for sidebar in "$here/dev-session-sidebar" "$here/dev-session-sidebar.sh" "$(command -v dev-session-sidebar 2>/dev/null)"; do
+    [ -n "$sidebar" ] && [ -x "$sidebar" ] && break
+    sidebar=""
+  done
+  if [ -z "$sidebar" ]; then
+    echo "dev-session-sidebar not found; ai window left as a plain shell (run install.sh)." >&2
+    return 0
+  fi
+
+  local pane
+  pane="$(tmux split-window -h -b -l 28 -P -F '#{pane_id}' -t "$SESSION:ai" -c "$ROOT")"
+  tmux select-pane -t "$pane" -T "tasks"
+  tmux send-keys -t "$pane" "$(printf '%q %q %q' "$sidebar" "$SESSION" "$ROOT")" Enter
+  tmux select-pane -t "$SESSION:ai.right"
+}
+
 # ── Create the session (or, with --refresh, only the missing windows) ─────────
 if [ "$SESSION_EXISTS" -eq 0 ]; then
   tmux new-session -d -s "$SESSION" -n "editor" -c "$ROOT"
@@ -294,7 +473,7 @@ else
   echo "Refreshing session '$SESSION' — existing windows are left untouched."
 fi
 
-for win in editor claude copilot opencode shell debug; do
+for win in editor claude copilot opencode shell debug ai; do
   if window_exists "$win"; then
     PREV="$win"
     continue
@@ -303,6 +482,12 @@ for win in editor claude copilot opencode shell debug; do
   new_win "$win"
   "build_$win"
   PREV="$win"
+done
+
+# Flag agent windows in the status bar once they go quiet (finished or waiting on you).
+# Applied to existing windows too, so --refresh enables it on running sessions.
+for win in claude copilot opencode; do
+  window_exists "$win" && tmux set-option -w -t "$SESSION:$win" monitor-silence "$IDLE_SECS"
 done
 
 # ── Land on editor, pane 1 (fresh sessions only) ──────────────────────────────

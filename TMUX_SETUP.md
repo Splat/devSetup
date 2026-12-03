@@ -42,7 +42,18 @@ Window 6 — debug
 ├─────────────────────────┬────────────────┤
 │   program output        │   logs / watch │
 └─────────────────────────┴────────────────┘
+
+Window 7 — ai (experimental)
+┌──────────┬───────────────────────────────┐
+│ AI tasks │                               │
+│ ▸ alpha  │   shell (placeholder)         │
+│   ● work │                               │
+│   beta   │                               │
+│   ◐ idle │                               │
+└──────────┴───────────────────────────────┘
 ```
+
+The `ai` window's left sidebar lists the worktree tasks created by `dev-session --task` with their agent, state (`● working`, `◐ idle`, `○ stopped`) and a `*` when the worktree has uncommitted changes. Use `j`/`k` or the arrow keys to move and Enter to swap that task's agent into the right pane (the previous one returns to its `t-<name>` window, still running); `r` refreshes. Press `n` to create a task (it asks for a name, then an agent: `c`laude by default, `p` copilot, `o` opencode), or `d` to end the selected task after a `y` confirmation (it refuses if the worktree has uncommitted changes, like `--task-done`). Each task's `t-<name>` window has the agent on the left and a shell over lazygit on the right, all in the worktree directory, so it works as a per-task replacement for the `shell` window. If the session was started in a subfolder of a repo, tasks open in the same subfolder of their worktree. While the agent is shown in the `ai` window, the placeholder shell that took its place in the tab is also moved to the worktree. Key hints are shown at the bottom of the sidebar. Typing only echoes in those prompts. The sidebar is `dev-session-sidebar`, installed to `~/bin` by `install.sh`.
 
 ## First-time machine setup
 
@@ -159,6 +170,16 @@ tmux kill-session -t dev && dev-session
 
 The session is named `dev`. If it already exists the script just attaches — safe to run repeatedly.
 
+### Parallel agent tasks
+
+```bash
+dev-session --task fix-login              # worktree .worktrees/fix-login + window t-fix-login running claude
+dev-session --task fix-login opencode     # or copilot / opencode
+dev-session --task-done fix-login         # remove worktree and window (refuses if uncommitted changes)
+```
+
+Each task window is the agent (left) plus a shell (right) inside its own git worktree on branch `task/<name>`, based on the branch you ran the command from. Task windows sit after `debug` and get the idle indicator. Review and push the branch from lazygit or a shell, then run `--task-done`.
+
 ## Session persistence
 
 `tmux-continuum` saves session state every 5 minutes and restores it automatically when the tmux server starts. After a reboot:
@@ -198,6 +219,8 @@ What follows is a list of key bindings. The prefix key is `Ctrl-a` (set in `.tmu
 ### Window navigation
 
 Windows are numbered from 1. Jump directly by number or cycle with next/prev. The status bar at the bottom also accepts mouse clicks (`mouse on` is set).
+
+**Idle indicator:** the `claude`, `copilot` and `opencode` tabs turn yellow with a `●` after 20 seconds without output, meaning the agent has finished or is waiting on you. The flag clears when you visit the tab. Change the delay by setting `DEV_SESSION_IDLE_SECS` before running `dev-session` (`dev-session --refresh` applies it to a running session). It is based on silence, so a long quiet tool call can trigger it too.
 
 | Keys | Action |
 |------|--------|
