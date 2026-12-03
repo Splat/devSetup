@@ -28,6 +28,7 @@ Options:
   --kill [name]       Kill a session (name resolved like below; default: current folder's)
   --kill-all          Kill all dev sessions ("dev" and "dev-*")
   --refresh [name]    Add any missing layout windows to a running session
+                      (inside tmux with no name: the session you are in)
                       without touching existing windows or processes
   --task <name> [agent]
                       Create a git worktree (.worktrees/<name>, branch task/<name>,
@@ -179,11 +180,22 @@ start_task() {
   [ "$existing" -eq 1 ] && cmd="$agent --continue"
   [ "$existing" -eq 1 ] && [ "$agent" != "opencode" ] && cmd="$agent --continue || $agent"
 
-  local agent_pane shell_pane
-  agent_pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$TASK_SESSION:" -n "$win" -c "$wt")"
-  shell_pane="$(tmux split-window -h -l 30% -P -F '#{pane_id}' -t "$agent_pane" -c "$wt")"
+  # If the session was started in a subfolder of the repo, work in the same subfolder
+  local sp prefix wtdir="$wt"
+  sp="$(tmux display-message -p -t "=$TASK_SESSION:" '#{session_path}' 2>/dev/null)"
+  if [ -d "$sp" ] && [ "$(git -C "$sp" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" = "$GIT_COMMON" ]; then
+    prefix="$(git -C "$sp" rev-parse --show-prefix 2>/dev/null)"
+    [ -z "$prefix" ] || [ ! -d "$wt/$prefix" ] || wtdir="$wt/$prefix"
+  fi
+
+  local agent_pane shell_pane git_pane
+  agent_pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$TASK_SESSION:" -n "$win" -c "$wtdir")"
+  shell_pane="$(tmux split-window -h -l 40% -P -F '#{pane_id}' -t "$agent_pane" -c "$wtdir")"
+  git_pane="$(tmux split-window -v -l 50% -P -F '#{pane_id}' -t "$shell_pane" -c "$wtdir")"
   tmux select-pane -t "$agent_pane" -T "$agent"
   tmux select-pane -t "$shell_pane" -T "shell"
+  tmux select-pane -t "$git_pane" -T "git"
+  tmux send-keys -t "$git_pane" 'command -v lazygit &>/dev/null && lazygit' Enter
   tmux select-pane -t "$agent_pane"
   tmux set-option -w -t "$agent_pane" monitor-silence "$IDLE_SECS"
   tmux send-keys -t "$agent_pane" "$cmd" Enter
@@ -248,6 +260,12 @@ REFRESH=0
 if [ "${1:-}" = "--refresh" ]; then
   REFRESH=1
   shift
+  # Inside tmux with no arguments, refresh the session we are in (not one guessed
+  # from the current folder, which may differ if this pane has cd'd elsewhere)
+  if [ $# -eq 0 ] && [ -n "${TMUX:-}" ] && [ -n "${TMUX_PANE:-}" ]; then
+    set -- "$(tmux display-message -p -t "$TMUX_PANE" '#{session_name}')" \
+           "$(tmux display-message -p -t "$TMUX_PANE" '#{session_path}')"
+  fi
 fi
 
 # Parse session name and project root
@@ -288,6 +306,12 @@ tmux_cmd() {
 # ── Already exists? Attach (or refresh missing windows first) ─────────────────
 SESSION_EXISTS=0
 tmux has-session -t "=$SESSION" 2>/dev/null && SESSION_EXISTS=1
+
+if [ "$SESSION_EXISTS" -eq 0 ] && [ "$REFRESH" -eq 1 ]; then
+  echo "Error: session '$SESSION' is not running, so there is nothing to refresh." >&2
+  echo "Run: dev-session --refresh <name>   (see: dev-session --list)" >&2
+  exit 1
+fi
 
 if [ "$SESSION_EXISTS" -eq 1 ] && [ "$REFRESH" -eq 0 ]; then
   echo "Session '$SESSION' exists — attaching."
