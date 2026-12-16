@@ -9,6 +9,7 @@
 #   ./dev-session.sh --kill-all
 #   ./dev-session.sh --refresh [session-name] [project-root]
 #   ./dev-session.sh --task <name> [claude|copilot|opencode]
+#   ./dev-session.sh --task-resume
 #   ./dev-session.sh --task-done <name>
 #   ./dev-session.sh --help
 #
@@ -33,7 +34,11 @@ Options:
   --task <name> [agent]
                       Create a git worktree (.worktrees/<name>, branch task/<name>,
                       based on the current branch) and open a window for it in the
-                      running session with an agent: claude (default), copilot, opencode
+                      running session with an agent: claude (default), copilot, opencode.
+                      The agent is remembered; re-running with just the name resumes
+                      that task's conversation with the same agent
+  --task-resume       Reopen a window for every task whose window is gone (e.g. after
+                      a reboot), each with its remembered agent
   --task-done <name>  Remove that worktree and window (refuses if it has uncommitted
                       changes; the branch is kept)
   --help              Show this help message
@@ -53,7 +58,8 @@ Examples:
   dev-session.sh --kill sasquat            # Kills the "dev-sasquat" session
   dev-session.sh --kill                    # Kills the current folder's session
   dev-session.sh --kill-all                # Kills "dev" and every "dev-*" session
-  dev-session.sh --refresh                 # Adds missing windows (e.g. opencode) to the running session
+  dev-session.sh --refresh                 # Adds missing windows to the running session
+  dev-session.sh --task-resume             # Restart all stopped tasks
   dev-session.sh --task fix-login          # New worktree + window running claude
   dev-session.sh --task fix-login opencode # Same, with opencode
   dev-session.sh --task-done fix-login     # Remove the worktree and window
@@ -143,20 +149,31 @@ task_window_id() {
     awk -v n="$1" '$2 == n { print $1; exit }'
 }
 
+# The agent each task uses is remembered so it can be resumed after a reboot
+task_agent_file() { echo "$GIT_COMMON/dev-session-tasks/$1.agent"; }
+
+# start_task <name> [agent] [quiet]
+# With no agent, reuses the one this task was created with (default claude).
+# quiet: skip (rather than select) a task that already has a window.
 start_task() {
-  local name="${1:-}" agent="${2:-claude}"
+  local name="${1:-}" agent="${2:-}" quiet="${3:-}"
   check_task_name "$name"
+  task_context
+  if [ -z "$agent" ]; then
+    agent="$(cat "$(task_agent_file "$name")" 2>/dev/null || true)"
+    agent="${agent:-claude}"
+  fi
   case "$agent" in
     claude|copilot|opencode) ;;
     *) echo "Error: agent must be claude, copilot or opencode (got '$agent')." >&2; exit 1 ;;
   esac
-  task_context
 
   local wt="$REPO_ROOT/.worktrees/$name" branch="task/$name" win existing=0 wid
   win="$(task_window_name "$name")"
 
   wid="$(task_window_id "$win")"
   if [ -n "$wid" ]; then
+    [ -n "$quiet" ] && return
     tmux select-window -t "$wid"
     echo "Task '$name' already has a window; selected it."
     return
@@ -174,6 +191,9 @@ start_task() {
       git worktree add -b "$branch" "$wt" HEAD
     fi
   fi
+
+  mkdir -p "$GIT_COMMON/dev-session-tasks"
+  echo "$agent" > "$(task_agent_file "$name")"
 
   # A fresh worktree has no conversation to resume
   local cmd="$agent"
@@ -203,6 +223,21 @@ start_task() {
   echo "Task '$name': worktree $wt (branch $branch), window '$win' running $agent."
 }
 
+# Restart a window (with its remembered agent) for every task that lacks one
+resume_tasks() {
+  task_context
+  local line path n=0
+  while IFS= read -r line; do
+    case "$line" in
+      "worktree $REPO_ROOT/.worktrees/"*) path="${line#worktree }" ;;
+      *) continue ;;
+    esac
+    start_task "${path##*/}" "" quiet
+    n=$((n + 1))
+  done < <(git worktree list --porcelain)
+  echo "Resumed $n task(s)."
+}
+
 finish_task() {
   local name="${1:-}"
   check_task_name "$name"
@@ -219,6 +254,7 @@ finish_task() {
   fi
 
   git worktree remove "$wt"
+  rm -f "$(task_agent_file "$name")"
   echo "Removed worktree $wt. Branch task/$name was kept."
 
   # Last: this may be the window the command is running in
@@ -247,7 +283,11 @@ case "${1:-}" in
     exit 0
     ;;
   --task)
-    start_task "${2:-}" "${3:-claude}"
+    start_task "${2:-}" "${3:-}"
+    exit 0
+    ;;
+  --task-resume)
+    resume_tasks
     exit 0
     ;;
   --task-done)
@@ -355,41 +395,6 @@ build_editor() {
   tmux send-keys    -t "$SESSION:editor.left" 'vim .' Enter
 }
 
-# ── Window: Claude Code ───────────────────────────────────────────────────────
-#
-#  ┌─────────────────────────────────────┐
-#  │                                     │
-#  │         claude (full width)         │
-#  │                                     │
-#  └─────────────────────────────────────┘
-#
-build_claude() {
-  # Resume this directory's last conversation (e.g. after a reboot); start fresh if none
-  tmux send-keys -t "$SESSION:claude" 'claude --continue || claude' Enter
-}
-
-# ── Window: GitHub Copilot CLI ────────────────────────────────────────────────
-#  brew install copilot-cli   (then /login on first run)
-#  ┌─────────────────────────────────────┐
-#  │        copilot (full width)         │
-#  └─────────────────────────────────────┘
-#
-build_copilot() {
-  # Resume the most recent session (e.g. after a reboot); start fresh if none
-  tmux send-keys -t "$SESSION:copilot" 'copilot --continue || copilot' Enter
-}
-
-# ── Window: opencode ──────────────────────────────────────────────────────────
-#  brew install opencode   (then `opencode auth login` on first run)
-#  ┌─────────────────────────────────────┐
-#  │        opencode (full width)        │
-#  └─────────────────────────────────────┘
-#
-build_opencode() {
-  # Resume the last session (e.g. after a reboot); opencode starts fresh if there is none
-  tmux send-keys -t "$SESSION:opencode" 'opencode --continue' Enter
-}
-
 # ── Window: Shell / go commands ───────────────────────────────────────────────
 #
 #  ┌──────────────────┬──────────────────┐
@@ -473,7 +478,7 @@ else
   echo "Refreshing session '$SESSION' — existing windows are left untouched."
 fi
 
-for win in editor claude copilot opencode shell debug ai; do
+for win in editor shell debug ai; do
   if window_exists "$win"; then
     PREV="$win"
     continue
@@ -484,11 +489,6 @@ for win in editor claude copilot opencode shell debug ai; do
   PREV="$win"
 done
 
-# Flag agent windows in the status bar once they go quiet (finished or waiting on you).
-# Applied to existing windows too, so --refresh enables it on running sessions.
-for win in claude copilot opencode; do
-  window_exists "$win" && tmux set-option -w -t "$SESSION:$win" monitor-silence "$IDLE_SECS"
-done
 
 # ── Land on editor, pane 1 (fresh sessions only) ──────────────────────────────
 if [ "$SESSION_EXISTS" -eq 0 ]; then

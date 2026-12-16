@@ -1,6 +1,6 @@
 # tmux Dev Environment
 
-Persistent tmux layout for Go development with vim, Claude Code, and a debug window.
+Persistent tmux layout for Go development with vim, AI agent tasks, and a debug window.
 Session survives terminal closes and is auto-restored after machine restarts (via tmux-continuum).
 
 ## Layout
@@ -14,36 +14,21 @@ Window 1 — editor
 │                           │  (25%)       │
 └───────────────────────────┴──────────────┘
 
-Window 2 — claude
-┌──────────────────────────────────────────┐
-│   claude                                 │
-└──────────────────────────────────────────┘
-
-Window 3 — copilot
-┌──────────────────────────────────────────┐
-│   copilot                                │
-└──────────────────────────────────────────┘
-
-Window 4 — opencode
-┌──────────────────────────────────────────┐
-│   opencode                               │
-└──────────────────────────────────────────┘
-
-Window 5 — shell
+Window 2 — shell
 ┌────────────────────┬─────────────────────┐
 │  go build / run    │                     │
 ├────────────────────┤      lazygit        │
 │  go test -v ./...  │    (full height)    │
 └────────────────────┴─────────────────────┘
 
-Window 6 — debug
+Window 3 — debug
 ┌──────────────────────────────────────────┐
 │   dlv debug / dlv test                   │
 ├─────────────────────────┬────────────────┤
 │   program output        │   logs / watch │
 └─────────────────────────┴────────────────┘
 
-Window 7 — ai (experimental)
+Window 4 — ai (experimental)
 ┌──────────┬───────────────────────────────┐
 │ AI tasks │                               │
 │ ▸ alpha  │   shell (placeholder)         │
@@ -53,7 +38,7 @@ Window 7 — ai (experimental)
 └──────────┴───────────────────────────────┘
 ```
 
-The `ai` window's left sidebar lists the worktree tasks created by `dev-session --task` with their agent, state (`● working`, `◐ idle`, `○ stopped`) and a `*` when the worktree has uncommitted changes. Use `j`/`k` or the arrow keys to move and Enter to swap that task's agent into the right pane (the previous one returns to its `t-<name>` window, still running); `r` refreshes. Press `n` to create a task (it asks for a name, then an agent: `c`laude by default, `p` copilot, `o` opencode), or `d` to end the selected task after a `y` confirmation (it refuses if the worktree has uncommitted changes, like `--task-done`). Each task's `t-<name>` window has the agent on the left and a shell over lazygit on the right, all in the worktree directory, so it works as a per-task replacement for the `shell` window. If the session was started in a subfolder of a repo, tasks open in the same subfolder of their worktree. While the agent is shown in the `ai` window, the placeholder shell that took its place in the tab is also moved to the worktree. Key hints are shown at the bottom of the sidebar. Typing only echoes in those prompts. The sidebar is `dev-session-sidebar`, installed to `~/bin` by `install.sh`.
+The `ai` window's left sidebar lists the worktree tasks created by `dev-session --task` with their agent, state (`● working`, `◐ idle`, `○ stopped`) and a `*` when the worktree has uncommitted changes. Use `j`/`k` or the arrow keys to move and Enter to swap that task's agent into the right pane (the previous one returns to its `t-<name>` window, still running); `r` refreshes. Enter on a `○ stopped` task restarts it, and `R` restarts every stopped task (see "Resuming tasks"). Press `n` to create a task (it asks for a name, then shows a menu: `c` claude (default), `p` copilot, `o` opencode), or `d` to end the selected task after a `y` confirmation (it refuses if the worktree has uncommitted changes, like `--task-done`). Each task's `t-<name>` window has the agent on the left and a shell over lazygit on the right, all in the worktree directory, so it works as a per-task replacement for the `shell` window. If the session was started in a subfolder of a repo, tasks open in the same subfolder of their worktree. While the agent is shown in the `ai` window, the placeholder shell that took its place in the tab is also moved to the worktree. Key hints are shown at the bottom of the sidebar. Typing only echoes in those prompts. The sidebar is `dev-session-sidebar`, installed to `~/bin` by `install.sh`.
 
 ## First-time machine setup
 
@@ -86,7 +71,7 @@ claude
 # follow the login prompt
 ```
 
-Window 2 launches `claude --continue` automatically when the session starts, resuming the last conversation for the project directory (e.g. after a reboot) and falling back to a fresh `claude` if there is none. Use `/clear` inside Claude to start over.
+Agents run inside task windows (`dev-session --task`); tasks resume their conversation with `claude --continue` (see "Resuming tasks"). Use `/clear` inside Claude to start over.
 
 ### 4. Install a file explorer (pick one)
 
@@ -120,7 +105,7 @@ copilot
 
 Requires an active GitHub Copilot subscription. This replaces the deprecated `gh copilot` extension.
 
-Window 3 launches `copilot --continue` automatically, resuming the most recent session (e.g. after a reboot) and falling back to a fresh `copilot` if there is none. Use `/new` inside Copilot to start over.
+Task windows resume with `copilot --continue`, falling back to a fresh `copilot`. Use `/new` inside Copilot to start over.
 
 ### 6. Install opencode
 
@@ -128,7 +113,7 @@ Window 3 launches `copilot --continue` automatically, resuming the most recent s
 brew install opencode
 ```
 
-On first launch, authenticate with `opencode auth login`. Window 4 launches `opencode --continue` automatically, resuming the last session (e.g. after a reboot) or starting fresh if there is none; use `/new` inside opencode to start over. In tmux, opencode captures the mouse, so hold Option (iTerm2) or Fn (Terminal.app) while dragging to use tmux/terminal selection.
+On first launch, authenticate with `opencode auth login`. Task windows run `opencode --continue`, resuming the last session or starting fresh if there is none; use `/new` inside opencode to start over. In tmux, opencode captures the mouse, so hold Option (iTerm2) or Fn (Terminal.app) while dragging to use tmux/terminal selection.
 
 ### 7. Install Delve (Go debugger)
 
@@ -175,10 +160,16 @@ The session is named `dev`. If it already exists the script just attaches — sa
 ```bash
 dev-session --task fix-login              # worktree .worktrees/fix-login + window t-fix-login running claude
 dev-session --task fix-login opencode     # or copilot / opencode
+dev-session --task fix-login              # reopen a stopped task with the same agent, resuming it
+dev-session --task-resume                 # reopen every stopped task
 dev-session --task-done fix-login         # remove worktree and window (refuses if uncommitted changes)
 ```
 
 Each task window is the agent (left) plus a shell (right) inside its own git worktree on branch `task/<name>`, based on the branch you ran the command from. Task windows sit after `debug` and get the idle indicator. Review and push the branch from lazygit or a shell, then run `--task-done`.
+
+#### Resuming tasks
+
+Each agent's `--continue` resumes the latest conversation *in its working directory*, and every task has its own worktree, so each task resumes its own conversation. The agent a task was created with is remembered in `<repo>/.git/dev-session-tasks/<name>.agent`, so `--task <name>` (no agent), Enter on a stopped task in the sidebar, or `--task-resume` / `R` (all stopped tasks at once) restart it with the right agent. Passing an agent explicitly replaces the remembered one. Work should go through a task: there are no longer repo-root agent tabs.
 
 ## Session persistence
 
@@ -220,13 +211,13 @@ What follows is a list of key bindings. The prefix key is `Ctrl-a` (set in `.tmu
 
 Windows are numbered from 1. Jump directly by number or cycle with next/prev. The status bar at the bottom also accepts mouse clicks (`mouse on` is set).
 
-**Idle indicator:** the `claude`, `copilot` and `opencode` tabs turn yellow with a `●` after 20 seconds without output, meaning the agent has finished or is waiting on you. The flag clears when you visit the tab. Change the delay by setting `DEV_SESSION_IDLE_SECS` before running `dev-session` (`dev-session --refresh` applies it to a running session). It is based on silence, so a long quiet tool call can trigger it too.
+**Idle indicator:** the task (`t-<name>`) tabs turn yellow with a `●` after 20 seconds without output, meaning the agent has finished or is waiting on you. The flag clears when you visit the tab. Change the delay by setting `DEV_SESSION_IDLE_SECS` before running `dev-session`. It is based on silence, so a long quiet tool call can trigger it too.
 
 | Keys | Action |
 |------|--------|
 | `prefix + n` | Next window |
 | `prefix + p` | Previous window |
-| `prefix + 1`–`5` | Jump directly to window by number |
+| `prefix + 1`–`4` | Jump directly to window by number |
 | `prefix + w` | Visual window list (navigate with j/k + Enter) |
 
 ## vim integration
