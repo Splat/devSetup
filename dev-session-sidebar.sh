@@ -186,8 +186,12 @@ show_task() {
   fi
   agent_pane="$(tmux list-panes -t "=$SESSION:$win" -F '#{pane_id}' 2>/dev/null | head -1)"
   if [ -z "$agent_pane" ]; then
-    MSG="$n is stopped (no window)"
-    return 0
+    run_dev_session --task "$n"
+    agent_pane="$(tmux list-panes -t "=$SESSION:$win" -F '#{pane_id}' 2>/dev/null | head -1)"
+    if [ -z "$agent_pane" ]; then
+      [ -n "$MSG" ] || MSG="could not reopen $n"
+      return 0
+    fi
   fi
   if [ -z "$PLACEHOLDER" ]; then
     PLACEHOLDER="$(tmux list-panes -t "=$SESSION:ai" -F '#{pane_id}' 2>/dev/null | grep -vx "${TMUX_PANE:-}" | head -1)"

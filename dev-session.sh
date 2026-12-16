@@ -144,13 +144,17 @@ task_window_id() {
 }
 
 start_task() {
-  local name="${1:-}" agent="${2:-claude}"
+  local name="${1:-}" agent="${2:-}" agent_file saved=""
   check_task_name "$name"
+  task_context
+  # Reopening a task without naming an agent reuses the one it was created with
+  agent_file="$GIT_COMMON/info/dev-session-agent-$name"
+  [ ! -f "$agent_file" ] || saved="$(cat "$agent_file")"
+  [ -n "$agent" ] || agent="${saved:-claude}"
   case "$agent" in
     claude|copilot|opencode) ;;
     *) echo "Error: agent must be claude, copilot or opencode (got '$agent')." >&2; exit 1 ;;
   esac
-  task_context
 
   local wt="$REPO_ROOT/.worktrees/$name" branch="task/$name" win existing=0 wid
   win="$(task_window_name "$name")"
@@ -175,6 +179,8 @@ start_task() {
     fi
   fi
 
+  mkdir -p "$GIT_COMMON/info" && echo "$agent" > "$agent_file"
+
   # A fresh worktree has no conversation to resume
   local cmd="$agent"
   [ "$existing" -eq 1 ] && cmd="$agent --continue"
@@ -190,8 +196,9 @@ start_task() {
 
   local agent_pane shell_pane git_pane
   agent_pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$TASK_SESSION:" -n "$win" -c "$wtdir")"
-  shell_pane="$(tmux split-window -h -l 40% -P -F '#{pane_id}' -t "$agent_pane" -c "$wtdir")"
-  git_pane="$(tmux split-window -v -l 50% -P -F '#{pane_id}' -t "$shell_pane" -c "$wtdir")"
+  # Same layout as the shell window: agent over shell on the left, lazygit full height on the right
+  git_pane="$(tmux split-window -h -l 50% -P -F '#{pane_id}' -t "$agent_pane" -c "$wtdir")"
+  shell_pane="$(tmux split-window -v -l 35% -P -F '#{pane_id}' -t "$agent_pane" -c "$wtdir")"
   tmux select-pane -t "$agent_pane" -T "$agent"
   tmux select-pane -t "$shell_pane" -T "shell"
   tmux select-pane -t "$git_pane" -T "git"
@@ -247,7 +254,7 @@ case "${1:-}" in
     exit 0
     ;;
   --task)
-    start_task "${2:-}" "${3:-claude}"
+    start_task "${2:-}" "${3:-}"
     exit 0
     ;;
   --task-done)
