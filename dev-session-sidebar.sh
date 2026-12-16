@@ -49,10 +49,12 @@ NAMES=(); LINES2=()
 # with echo on they would print into the pane, so keep echo off for our lifetime.
 SAVED_STTY="$(stty -g 2>/dev/null || true)"
 cleanup() {
+  tmux set-option -p -u -t "${TMUX_PANE:-}" @sidebar 2>/dev/null || true
   printf '\e[?25h'
   [ -z "$SAVED_STTY" ] || stty "$SAVED_STTY" 2>/dev/null || true
 }
 trap cleanup EXIT
+tmux set-option -p -t "${TMUX_PANE:-}" @sidebar 1 2>/dev/null || true
 refresh_cols() {
   COLS="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_width}' 2>/dev/null || echo 28)"
 }
@@ -66,10 +68,10 @@ collect() {
   NAMES=(); LINES2=()
   [ -n "$REPO_ROOT" ] || return 0
 
-  local now wins panes line path name win act agent state dirty
+  local now wins panes line path name win act agent cmd state dirty
   now="$(date +%s)"
   wins="$(tmux list-windows -t "=$SESSION" -F '#{window_name} #{window_activity}' 2>/dev/null)"
-  panes="$(tmux list-panes -s -t "=$SESSION" -F '#{window_name} #{pane_title}' 2>/dev/null)"
+  panes="$(tmux list-panes -s -t "=$SESSION" -F '#{window_name} #{pane_current_command}' 2>/dev/null)"
 
   while IFS= read -r line; do
     case "$line" in
@@ -80,13 +82,14 @@ collect() {
     win="t-${name//[.:]/_}"
 
     act="$(printf '%s\n' "$wins" | awk -v n="$win" '$1 == n { print $2; exit }')"
-    agent="$(printf '%s\n' "$panes" | awk -v n="$win" '$1 == n { print $2; exit }')"
+    # A window whose first pane is only a shell was restored without its agent
+    cmd="$(printf '%s\n' "$panes" | awk -v n="$win" '$1 == n { print $2; exit }')"
+    agent="$(cat "$common/dev-session-tasks/$name.agent" 2>/dev/null || true)"
     if [ -n "$SHOWN_PANE" ] && [ "$name" = "$SHOWN" ]; then
       act="$(printf '%s\n' "$wins" | awk '$1 == "ai" { print $2; exit }')"
-      agent="$(tmux display-message -p -t "$SHOWN_PANE" '#{pane_title}' 2>/dev/null)"
+      cmd="agent"
     fi
-    case "$agent" in GitHub*) agent=copilot ;; esac
-    [ -n "$agent" ] || agent="$(cat "$common/dev-session-tasks/$name.agent" 2>/dev/null || true)"
+    case "$cmd" in zsh|bash|sh|fish|-zsh|-bash) act="" ;; esac
     if [ -z "$act" ]; then
       state="${DIM}○ stopped${RESET}"
     elif [ $((now - act)) -le "$IDLE_SECS" ]; then
@@ -188,9 +191,12 @@ show_task() {
     return 0
   fi
   agent_pane="$(tmux list-panes -t "=$SESSION:$win" -F '#{pane_id}' 2>/dev/null | head -1)"
-  if [ -z "$agent_pane" ]; then
+  local first_cmd
+  first_cmd="$(tmux display-message -p -t "${agent_pane:-%0}" '#{pane_current_command}' 2>/dev/null)"
+  case "$first_cmd" in zsh|bash|sh|fish|-zsh|-bash) first_cmd="" ;; esac
+  if [ -z "$agent_pane" ] || [ -z "$first_cmd" ]; then
     MSG="restarting $n..."; last_frame=""; build_frame; draw
-    run_dev_session --task "$n"
+    if [ -n "$agent_pane" ]; then run_dev_session --task-resume; else run_dev_session --task "$n"; fi
     agent_pane="$(tmux list-panes -t "=$SESSION:$win" -F '#{pane_id}' 2>/dev/null | head -1)"
     [ -n "$agent_pane" ] || return 0
     MSG="restarted $n"
@@ -198,6 +204,8 @@ show_task() {
   if [ -z "$PLACEHOLDER" ]; then
     PLACEHOLDER="$(tmux list-panes -t "=$SESSION:ai" -F '#{pane_id}' 2>/dev/null | grep -vx "${TMUX_PANE:-}" | head -1)"
     [ -n "$PLACEHOLDER" ] || { MSG="no right pane to swap into"; return 0; }
+    # Lets dev-session tell this shell from a task's agent pane after a restore
+    tmux set-option -p -t "$PLACEHOLDER" @placeholder 1 2>/dev/null || true
   fi
   unshow
   tmux swap-pane -d -s "$agent_pane" -t "$PLACEHOLDER" && SHOWN="$n" && SHOWN_PANE="$agent_pane" && placeholder_cd "$REPO_ROOT/.worktrees/$n/$PREFIX"
@@ -211,15 +219,17 @@ new_task() {
   # Menu sits on the rows just above the prompt line
   local rows
   rows="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_height}' 2>/dev/null || echo 24)"
-  printf '\e[%d;1H\e[K  %sc%s claude' $((rows - 3)) "$BOLD" "$RESET"
-  printf '\e[%d;1H\e[K  %sp%s copilot' $((rows - 2)) "$BOLD" "$RESET"
-  printf '\e[%d;1H\e[K  %so%s opencode' $((rows - 1)) "$BOLD" "$RESET"
-  prompt "agent [c/p/o] (⏎=claude): "
+  printf '\e[%d;1H\e[K  %sc%s claude' $((rows - 4)) "$BOLD" "$RESET"
+  printf '\e[%d;1H\e[K  %sp%s copilot' $((rows - 3)) "$BOLD" "$RESET"
+  printf '\e[%d;1H\e[K  %so%s opencode' $((rows - 2)) "$BOLD" "$RESET"
+  printf '\e[%d;1H\e[K  %si%s pi' $((rows - 1)) "$BOLD" "$RESET"
+  prompt "agent [c/p/o/i] (⏎=claude): "
   case "${REPLY:-claude}" in
     c|claude) agent=claude ;;
     p|g|copilot) agent=copilot ;;
     o|opencode) agent=opencode ;;
-    *) MSG="unknown agent '$REPLY' (use c, p or o)"; return 0 ;;
+    i|pi) agent=pi ;;
+    *) MSG="unknown agent '$REPLY' (use c, p, o or i)"; return 0 ;;
   esac
   MSG="creating $name..."; last_frame=""; build_frame; draw
   run_dev_session --task "$name" "$agent"

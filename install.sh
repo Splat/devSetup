@@ -71,12 +71,62 @@ brew_tool tmux  tmux         formula
 brew_tool lf    lf           formula
 brew_tool lazygit lazygit    formula
 brew_tool node  node         formula
+brew_tool gh    gh           formula
 
 # ── AI coding assistants ──────────────────────────────────────────────────────
 brew_tool claude  claude-code  cask claude update
 brew_tool copilot copilot-cli  cask
 brew_tool codex   codex        cask
 brew_tool opencode opencode    formula opencode upgrade
+
+# pi (pi.dev) is an npm package; its own updater handles upgrades
+if ! command -v pi &>/dev/null; then
+  info "Installing pi..."
+  npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+  success "pi installed"
+elif [[ $UPGRADE -eq 1 ]]; then
+  info "Updating pi..."
+  pi update || echo "[install] WARNING: 'pi update' failed — continuing"
+else
+  skip "pi"
+fi
+
+# Starter pi config: GitHub MCP using the per-repo token dev-session exports as GH_TOKEN.
+# Only written when absent, so your own edits are never overwritten.
+PI_MCP="$HOME/.pi/agent/mcp.json"
+if [[ ! -f "$PI_MCP" ]]; then
+  mkdir -p "$(dirname "$PI_MCP")"
+  cat > "$PI_MCP" << 'JSON'
+{
+  "$schema": "https://pi.dev/schemas/mcp.schema.json",
+  "mcpServers": {
+    "github": {
+      "url": "https://api.githubcopilot.com/mcp/",
+      "headers": { "Authorization": "Bearer ${GH_TOKEN}" },
+      "exposure": "deferred",
+      "description": "GitHub issues, pull requests, code search and repository contents"
+    }
+  }
+}
+JSON
+  success "pi GitHub MCP config written to $PI_MCP"
+else
+  skip "pi MCP config"
+fi
+
+# Maps SSH host aliases to gh accounts for dev-session-gh-token
+ACCOUNTS="$HOME/.config/dev-session/accounts"
+if [[ ! -f "$ACCOUNTS" ]]; then
+  mkdir -p "$(dirname "$ACCOUNTS")"
+  cat > "$ACCOUNTS" << 'EOF'
+# ssh-host-alias = gh account   (run gh auth login once per account)
+# github.com-personal = your-personal-login
+# github.com-work     = your-work-login
+EOF
+  success "account map template written to $ACCOUNTS"
+else
+  skip "dev-session account map"
+fi
 
 # ── TPM (tmux plugin manager) ─────────────────────────────────────────────────
 if [[ ! -d "$HOME/.tmux/plugins/tpm" ]]; then
@@ -163,6 +213,14 @@ else
   skip "dev-session-sidebar"
 fi
 
+if [[ ! -f "$HOME/bin/dev-session-gh-token" ]] || ! diff -q "$REPO_DIR/dev-session-gh-token.sh" "$HOME/bin/dev-session-gh-token" &>/dev/null; then
+  cp "$REPO_DIR/dev-session-gh-token.sh" "$HOME/bin/dev-session-gh-token"
+  chmod +x "$HOME/bin/dev-session-gh-token"
+  success "dev-session-gh-token installed to ~/bin"
+else
+  skip "dev-session-gh-token"
+fi
+
 # ── Vim plugins (headless) ────────────────────────────────────────────────────
 # PlugInstall/PlugUpdate also runs vim-go's GoUpdateBinaries hook.
 if [[ $UPGRADE -eq 1 ]]; then PLUG_CMD="PlugUpdate"; else PLUG_CMD="PlugInstall"; fi
@@ -245,5 +303,6 @@ echo ""
 echo "  1. Reload your shell:"
 echo "       source $SHELL_RC"
 echo ""
-echo "  2. Sign in on first use: claude, copilot (/login), codex, opencode (auth login)"
+echo "  2. Sign in on first use: claude, copilot (/login), codex, opencode (auth login), pi (/login openrouter)"
+echo "     and 'gh auth login' once per GitHub account, then edit ~/.config/dev-session/accounts"
 echo "━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"

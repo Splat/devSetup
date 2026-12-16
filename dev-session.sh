@@ -8,7 +8,7 @@
 #   ./dev-session.sh --kill [session-name]
 #   ./dev-session.sh --kill-all
 #   ./dev-session.sh --refresh [session-name] [project-root]
-#   ./dev-session.sh --task <name> [claude|copilot|opencode]
+#   ./dev-session.sh --task <name> [claude|copilot|opencode|pi]
 #   ./dev-session.sh --task-resume
 #   ./dev-session.sh --task-done <name>
 #   ./dev-session.sh --help
@@ -34,11 +34,11 @@ Options:
   --task <name> [agent]
                       Create a git worktree (.worktrees/<name>, branch task/<name>,
                       based on the current branch) and open a window for it in the
-                      running session with an agent: claude (default), copilot, opencode.
+                      running session with an agent: claude (default), copilot, opencode, pi.
                       The agent is remembered; re-running with just the name resumes
                       that task's conversation with the same agent
-  --task-resume       Reopen a window for every task whose window is gone (e.g. after
-                      a reboot), each with its remembered agent
+  --task-resume       Reopen every task whose window is gone, or restart its agent if the
+                      window was only restored (e.g. after a reboot), with its remembered agent
   --task-done <name>  Remove that worktree and window (refuses if it has uncommitted
                       changes; the branch is kept)
   --help              Show this help message
@@ -61,7 +61,7 @@ Examples:
   dev-session.sh --refresh                 # Adds missing windows to the running session
   dev-session.sh --task-resume             # Restart all stopped tasks
   dev-session.sh --task fix-login          # New worktree + window running claude
-  dev-session.sh --task fix-login opencode # Same, with opencode
+  dev-session.sh --task fix-login pi       # Same, with pi (pi.dev)
   dev-session.sh --task-done fix-login     # Remove the worktree and window
   dev-session.sh --help                    # Shows this help
 
@@ -152,9 +152,37 @@ task_window_id() {
 # The agent each task uses is remembered so it can be resumed after a reboot
 task_agent_file() { echo "$GIT_COMMON/dev-session-tasks/$1.agent"; }
 
+# Pick the GitHub token for this repo's identity (see dev-session-gh-token) so gh and
+# the GitHub MCP server act as the same account as the repo's SSH alias.
+GH_ENV='t=$(command -v dev-session-gh-token >/dev/null && dev-session-gh-token 2>/dev/null); [ -z "$t" ] || export GH_TOKEN="$t"; unset t'
+
+# agent_launch_cmd <agent> <resume: 0|1>
+agent_launch_cmd() {
+  local agent="$1" resume="$2" cmd="$1"
+  if [ "$resume" -eq 1 ]; then
+    cmd="$agent --continue"
+    [ "$agent" = "opencode" ] || cmd="$agent --continue || $agent"
+  fi
+  echo "$GH_ENV; $cmd"
+}
+
+# A restored session (tmux-resurrect) keeps the windows but not the processes: relaunch
+# the agent when the task's first pane is just a shell. Panes the sidebar marked as its
+# placeholder are skipped, since the real agent is running in the ai window.
+relaunch_idle_task() {
+  local wid="$1" agent="$2" pane cmd marker
+  read -r pane cmd marker < <(tmux list-panes -t "$wid" -F '#{pane_id} #{pane_current_command} #{@placeholder}' | head -1)
+  case "$cmd" in
+    zsh|bash|sh|fish|-zsh|-bash) ;;
+    *) return 1 ;;
+  esac
+  [ -z "$marker" ] || return 1
+  tmux send-keys -t "$pane" "$(agent_launch_cmd "$agent" 1)" Enter
+}
+
 # start_task <name> [agent] [quiet]
 # With no agent, reuses the one this task was created with (default claude).
-# quiet: skip (rather than select) a task that already has a window.
+# quiet: don't select a task that already has a window (restart it only if its agent died).
 start_task() {
   local name="${1:-}" agent="${2:-}" quiet="${3:-}"
   check_task_name "$name"
@@ -164,8 +192,8 @@ start_task() {
     agent="${agent:-claude}"
   fi
   case "$agent" in
-    claude|copilot|opencode) ;;
-    *) echo "Error: agent must be claude, copilot or opencode (got '$agent')." >&2; exit 1 ;;
+    claude|copilot|opencode|pi) ;;
+    *) echo "Error: agent must be claude, copilot, opencode or pi (got '$agent')." >&2; exit 1 ;;
   esac
 
   local wt="$REPO_ROOT/.worktrees/$name" branch="task/$name" win existing=0 wid
@@ -173,7 +201,10 @@ start_task() {
 
   wid="$(task_window_id "$win")"
   if [ -n "$wid" ]; then
-    [ -n "$quiet" ] && return
+    if [ -n "$quiet" ]; then
+      relaunch_idle_task "$wid" "$agent" && echo "Restarted $agent in '$win'."
+      return 0
+    fi
     tmux select-window -t "$wid"
     echo "Task '$name' already has a window; selected it."
     return
@@ -196,9 +227,8 @@ start_task() {
   echo "$agent" > "$(task_agent_file "$name")"
 
   # A fresh worktree has no conversation to resume
-  local cmd="$agent"
-  [ "$existing" -eq 1 ] && cmd="$agent --continue"
-  [ "$existing" -eq 1 ] && [ "$agent" != "opencode" ] && cmd="$agent --continue || $agent"
+  local cmd
+  cmd="$(agent_launch_cmd "$agent" "$existing")"
 
   # If the session was started in a subfolder of the repo, work in the same subfolder
   local sp prefix wtdir="$wt"
@@ -216,6 +246,7 @@ start_task() {
   tmux select-pane -t "$shell_pane" -T "shell"
   tmux select-pane -t "$git_pane" -T "git"
   tmux send-keys -t "$git_pane" 'command -v lazygit &>/dev/null && lazygit' Enter
+  tmux send-keys -t "$shell_pane" "$GH_ENV; clear" Enter
   tmux select-pane -t "$agent_pane"
   tmux set-option -w -t "$agent_pane" monitor-silence "$IDLE_SECS"
   tmux send-keys -t "$agent_pane" "$cmd" Enter
@@ -223,7 +254,7 @@ start_task() {
   echo "Task '$name': worktree $wt (branch $branch), window '$win' running $agent."
 }
 
-# Restart a window (with its remembered agent) for every task that lacks one
+# For every task: reopen its window if gone, or restart its agent if only a shell is left
 resume_tasks() {
   task_context
   local line path n=0
@@ -235,7 +266,7 @@ resume_tasks() {
     start_task "${path##*/}" "" quiet
     n=$((n + 1))
   done < <(git worktree list --porcelain)
-  echo "Resumed $n task(s)."
+  echo "Checked $n task(s)."
 }
 
 finish_task() {
@@ -343,6 +374,35 @@ tmux_cmd() {
   fi
 }
 
+# Path of the sidebar script (empty if not installed)
+find_sidebar() {
+  local here sidebar
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for sidebar in "$here/dev-session-sidebar" "$here/dev-session-sidebar.sh" "$(command -v dev-session-sidebar 2>/dev/null)"; do
+    if [ -n "$sidebar" ] && [ -x "$sidebar" ]; then echo "$sidebar"; return 0; fi
+  done
+  return 1
+}
+
+# After a restore (tmux-resurrect) the ai window keeps its sidebar pane but not the
+# process, leaving a bare shell: start the sidebar again.
+ensure_sidebar() {
+  local pane cmd sidebar root
+  # A live sidebar sets @sidebar on its pane (and runs as "bash", so the command alone
+  # can't tell it from a shell); only touch a pane with no marker that is at a shell.
+  read -r pane cmd < <(tmux list-panes -t "=$SESSION:ai" -F '#{pane_id} #{pane_current_command} #{pane_title} #{@sidebar}' 2>/dev/null |
+    awk '$3 == "tasks" && $4 == "" { print $1, $2; exit }')
+  [ -n "${pane:-}" ] || return 0
+  case "$cmd" in
+    zsh|fish|sh|-zsh|-bash) ;;
+    *) return 0 ;;
+  esac
+  sidebar="$(find_sidebar)" || return 0
+  root="$(tmux display-message -p -t "=$SESSION:" '#{session_path}' 2>/dev/null)"
+  tmux send-keys -t "$pane" "clear; $(printf '%q %q %q' "$sidebar" "$SESSION" "${root:-$ROOT}")" Enter
+  echo "Restarted the task sidebar."
+}
+
 # ── Already exists? Attach (or refresh missing windows first) ─────────────────
 SESSION_EXISTS=0
 tmux has-session -t "=$SESSION" 2>/dev/null && SESSION_EXISTS=1
@@ -355,6 +415,7 @@ fi
 
 if [ "$SESSION_EXISTS" -eq 1 ] && [ "$REFRESH" -eq 0 ]; then
   echo "Session '$SESSION' exists — attaching."
+  ensure_sidebar
   tmux_cmd
   exit 0
 fi
@@ -451,16 +512,11 @@ build_debug() {
 #  └────────┴────────────────────────────┘
 #
 build_ai() {
-  local sidebar here
-  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  for sidebar in "$here/dev-session-sidebar" "$here/dev-session-sidebar.sh" "$(command -v dev-session-sidebar 2>/dev/null)"; do
-    [ -n "$sidebar" ] && [ -x "$sidebar" ] && break
-    sidebar=""
-  done
-  if [ -z "$sidebar" ]; then
+  local sidebar
+  sidebar="$(find_sidebar)" || {
     echo "dev-session-sidebar not found; ai window left as a plain shell (run install.sh)." >&2
     return 0
-  fi
+  }
 
   local pane
   pane="$(tmux split-window -h -b -l 28 -P -F '#{pane_id}' -t "$SESSION:ai" -c "$ROOT")"
@@ -476,6 +532,7 @@ if [ "$SESSION_EXISTS" -eq 0 ]; then
   PREV="editor"
 else
   echo "Refreshing session '$SESSION' — existing windows are left untouched."
+  ensure_sidebar
 fi
 
 for win in editor shell debug ai; do
