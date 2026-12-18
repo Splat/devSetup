@@ -57,6 +57,8 @@ trap cleanup EXIT
 tmux set-option -p -t "${TMUX_PANE:-}" @sidebar 1 2>/dev/null || true
 refresh_cols() {
   COLS="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_width}' 2>/dev/null || echo 28)"
+  # Mid-resize the pane can be tiny; negative widths abort bash 3.2 substring expansions
+  [ "$COLS" -ge 12 ] 2>/dev/null || COLS=12
 }
 trap 'last_frame=""; refresh_cols' WINCH
 stty -echo -icanon min 1 time 0 2>/dev/null || true

@@ -10,6 +10,7 @@
 #   ./dev-session.sh --refresh [session-name] [project-root]
 #   ./dev-session.sh --task <name> [claude|copilot|opencode|pi]
 #   ./dev-session.sh --task-resume
+#   ./dev-session.sh --reset-ai [session]
 #   ./dev-session.sh --task-done <name>
 #   ./dev-session.sh --help
 #
@@ -41,6 +42,8 @@ Options:
                       window was only restored (e.g. after a reboot), with its remembered agent
   --task-done <name>  Remove that worktree and window (refuses if it has uncommitted
                       changes; the branch is kept)
+  --reset-ai [name]   Restart the ai window's task sidebar if it quit and reset its width
+                      (also bound to prefix + A in tmux.conf)
   --help              Show this help message
 
 Arguments:
@@ -294,6 +297,78 @@ finish_task() {
   [ -z "$wid" ] || tmux kill-window -t "$wid"
 }
 
+# Path of the sidebar script (empty if not installed)
+find_sidebar() {
+  local here sidebar
+  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+  for sidebar in "$here/dev-session-sidebar" "$here/dev-session-sidebar.sh" "$(command -v dev-session-sidebar 2>/dev/null)"; do
+    if [ -n "$sidebar" ] && [ -x "$sidebar" ]; then echo "$sidebar"; return 0; fi
+  done
+  return 1
+}
+
+SIDEBAR_WIDTH=28
+
+# Pane id of the ai window's task sidebar. Shell prompts overwrite pane titles and a
+# restore drops pane options, so fall back to the leftmost pane of a two-pane window.
+sidebar_pane() {
+  tmux list-panes -t "=$SESSION:ai" -F '#{pane_id} #{pane_left} #{@role} #{pane_title}' 2>/dev/null | awk '
+    { id[NR] = $1; left[NR] = $2 + 0 }
+    $3 == "tasks" && !found { print $1; found = 1 }
+    $4 == "tasks" && !t     { t = $1 }
+    END {
+      if (found) exit
+      if (t) { print t; exit }
+      if (NR == 2) print (left[1] <= left[2] ? id[1] : id[2])
+    }' | head -1
+}
+
+# After a restore (tmux-resurrect), or if the sidebar quit, the ai window keeps its
+# sidebar pane as a bare shell: start the sidebar again.
+ensure_sidebar() {
+  local pane cmd marker sidebar root
+  pane="$(sidebar_pane)"
+  [ -n "$pane" ] || return 0
+  # A live sidebar sets @sidebar on its pane (and runs as "bash", so the command alone
+  # can't tell it from a shell); only touch a pane with no marker that is at a shell.
+  read -r cmd marker < <(tmux display-message -p -t "$pane" '#{pane_current_command} #{@sidebar}')
+  [ -z "${marker:-}" ] || return 0
+  case "$cmd" in
+    zsh|fish|sh|-zsh|-bash) ;;
+    *) return 0 ;;
+  esac
+  sidebar="$(find_sidebar)" || return 0
+  root="$(tmux display-message -p -t "=$SESSION:" '#{session_path}' 2>/dev/null)"
+  tmux set-option -p -t "$pane" @role tasks
+  tmux send-keys -t "$pane" "clear; $(printf '%q %q %q' "$sidebar" "$SESSION" "${root:-$ROOT}")" Enter
+  echo "Restarted the task sidebar."
+}
+
+reset_sidebar_width() {
+  local pane
+  pane="$(sidebar_pane)"
+  [ -z "$pane" ] || tmux resize-pane -t "$pane" -x "$SIDEBAR_WIDTH" 2>/dev/null || true
+}
+
+# --reset-ai [session]: restart the sidebar if it quit and put it back to its normal width
+reset_ai() {
+  if [ -n "${1:-}" ]; then
+    SESSION="$1"
+  elif [ -n "${TMUX:-}" ]; then
+    SESSION="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{session_name}')"
+  else
+    SESSION="$(resolve_session "$(dir_session_name "$PWD")")"
+  fi
+  ROOT="$PWD"
+  if ! tmux has-session -t "=$SESSION" 2>/dev/null; then
+    echo "Error: session '$SESSION' is not running." >&2
+    exit 1
+  fi
+  ensure_sidebar
+  reset_sidebar_width
+  echo "ai window reset."
+}
+
 IDLE_SECS="${DEV_SESSION_IDLE_SECS:-20}"   # seconds of silence before an agent window is flagged
 
 # ── Parse arguments ───────────────────────────────────────────────────────────
@@ -320,6 +395,10 @@ case "${1:-}" in
     ;;
   --task-resume)
     resume_tasks
+    exit 0
+    ;;
+  --reset-ai)
+    reset_ai "${2:-}"
     exit 0
     ;;
   --task-done)
@@ -373,35 +452,6 @@ tmux_cmd() {
     echo "Attach from a real terminal with:  tmux attach -t $SESSION" >&2
     exit 1
   fi
-}
-
-# Path of the sidebar script (empty if not installed)
-find_sidebar() {
-  local here sidebar
-  here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-  for sidebar in "$here/dev-session-sidebar" "$here/dev-session-sidebar.sh" "$(command -v dev-session-sidebar 2>/dev/null)"; do
-    if [ -n "$sidebar" ] && [ -x "$sidebar" ]; then echo "$sidebar"; return 0; fi
-  done
-  return 1
-}
-
-# After a restore (tmux-resurrect) the ai window keeps its sidebar pane but not the
-# process, leaving a bare shell: start the sidebar again.
-ensure_sidebar() {
-  local pane cmd sidebar root
-  # A live sidebar sets @sidebar on its pane (and runs as "bash", so the command alone
-  # can't tell it from a shell); only touch a pane with no marker that is at a shell.
-  read -r pane cmd < <(tmux list-panes -t "=$SESSION:ai" -F '#{pane_id} #{pane_current_command} #{pane_title} #{@sidebar}' 2>/dev/null |
-    awk '$3 == "tasks" && $4 == "" { print $1, $2; exit }')
-  [ -n "${pane:-}" ] || return 0
-  case "$cmd" in
-    zsh|fish|sh|-zsh|-bash) ;;
-    *) return 0 ;;
-  esac
-  sidebar="$(find_sidebar)" || return 0
-  root="$(tmux display-message -p -t "=$SESSION:" '#{session_path}' 2>/dev/null)"
-  tmux send-keys -t "$pane" "clear; $(printf '%q %q %q' "$sidebar" "$SESSION" "${root:-$ROOT}")" Enter
-  echo "Restarted the task sidebar."
 }
 
 # ── Already exists? Attach (or refresh missing windows first) ─────────────────
@@ -520,8 +570,9 @@ build_ai() {
   }
 
   local pane
-  pane="$(tmux split-window -h -b -l 28 -P -F '#{pane_id}' -t "$SESSION:ai" -c "$ROOT")"
+  pane="$(tmux split-window -h -b -l "$SIDEBAR_WIDTH" -P -F '#{pane_id}' -t "$SESSION:ai" -c "$ROOT")"
   tmux select-pane -t "$pane" -T "tasks"
+  tmux set-option -p -t "$pane" @role tasks
   tmux send-keys -t "$pane" "$(printf '%q %q %q' "$sidebar" "$SESSION" "$ROOT")" Enter
   tmux select-pane -t "$SESSION:ai.right"
 }
@@ -534,6 +585,7 @@ if [ "$SESSION_EXISTS" -eq 0 ]; then
 else
   echo "Refreshing session '$SESSION' — existing windows are left untouched."
   ensure_sidebar
+  reset_sidebar_width
 fi
 
 for win in editor shell debug ai; do

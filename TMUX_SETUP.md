@@ -234,6 +234,7 @@ Windows are numbered from 1. Jump directly by number or cycle with next/prev. Th
 | `prefix + p` | Previous window |
 | `prefix + 1`–`4` | Jump directly to window by number |
 | `prefix + w` | Visual window list (navigate with j/k + Enter) |
+| `prefix + A` | Restart the `ai` window's task sidebar if it quit, and reset its width (same as `dev-session --reset-ai`) |
 
 ## vim integration
 
