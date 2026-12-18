@@ -9,8 +9,10 @@
 #
 #   j / k, arrows   move selection
 #   Enter           show the selected task's agent in the right pane
+#                   (a stopped task is restarted first)
 #   n               new task (asks for a name, then an agent)
 #   d               end the selected task (asks to confirm)
+#   R               restart every stopped task (remembered agent, --continue)
 #   r               refresh now
 #
 # State comes from the task window's last output time:
@@ -28,7 +30,7 @@ REFRESH_SECS=2
 
 BOLD=$'\e[1m'; DIM=$'\e[90m'; GREEN=$'\e[32m'; YELLOW=$'\e[33m'; RESET=$'\e[0m'
 
-REPO_ROOT=""; PREFIX=""
+REPO_ROOT=""; PREFIX=""; common=""
 if common="$(git -C "$START_DIR" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)"; then
   REPO_ROOT="$(dirname "$common")"
   # A session started in a repo subfolder works in the same subfolder of each worktree
@@ -47,10 +49,12 @@ NAMES=(); LINES2=()
 # with echo on they would print into the pane, so keep echo off for our lifetime.
 SAVED_STTY="$(stty -g 2>/dev/null || true)"
 cleanup() {
+  tmux set-option -p -u -t "${TMUX_PANE:-}" @sidebar 2>/dev/null || true
   printf '\e[?25h'
   [ -z "$SAVED_STTY" ] || stty "$SAVED_STTY" 2>/dev/null || true
 }
 trap cleanup EXIT
+tmux set-option -p -t "${TMUX_PANE:-}" @sidebar 1 2>/dev/null || true
 refresh_cols() {
   COLS="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_width}' 2>/dev/null || echo 28)"
 }
@@ -64,10 +68,10 @@ collect() {
   NAMES=(); LINES2=()
   [ -n "$REPO_ROOT" ] || return 0
 
-  local now wins panes line path name win act agent state dirty
+  local now wins panes line path name win act agent cmd state dirty
   now="$(date +%s)"
   wins="$(tmux list-windows -t "=$SESSION" -F '#{window_name} #{window_activity}' 2>/dev/null)"
-  panes="$(tmux list-panes -s -t "=$SESSION" -F '#{window_name} #{pane_title}' 2>/dev/null)"
+  panes="$(tmux list-panes -s -t "=$SESSION" -F '#{window_name} #{pane_current_command}' 2>/dev/null)"
 
   while IFS= read -r line; do
     case "$line" in
@@ -78,12 +82,14 @@ collect() {
     win="t-${name//[.:]/_}"
 
     act="$(printf '%s\n' "$wins" | awk -v n="$win" '$1 == n { print $2; exit }')"
-    agent="$(printf '%s\n' "$panes" | awk -v n="$win" '$1 == n { print $2; exit }')"
+    # A window whose first pane is only a shell was restored without its agent
+    cmd="$(printf '%s\n' "$panes" | awk -v n="$win" '$1 == n { print $2; exit }')"
+    agent="$(cat "$common/dev-session-tasks/$name.agent" 2>/dev/null || true)"
     if [ -n "$SHOWN_PANE" ] && [ "$name" = "$SHOWN" ]; then
       act="$(printf '%s\n' "$wins" | awk '$1 == "ai" { print $2; exit }')"
-      agent="$(tmux display-message -p -t "$SHOWN_PANE" '#{pane_title}' 2>/dev/null)"
+      cmd="agent"
     fi
-    case "$agent" in GitHub*) agent=copilot ;; esac
+    case "$cmd" in zsh|bash|sh|fish|-zsh|-bash) act="" ;; esac
     if [ -z "$act" ]; then
       state="${DIM}○ stopped${RESET}"
     elif [ $((now - act)) -le "$IDLE_SECS" ]; then
@@ -125,7 +131,7 @@ build_frame() {
     FRAME+=$'\n'
     while IFS= read -r line; do FRAME+="  ${YELLOW}${line}${RESET}"$'\n'; done < <(printf '%s\n' "$MSG" | fold -s -w $((cols - 4)))
   fi
-  FRAME+=$'\n'"  ${DIM}n${RESET} new  ${DIM}d${RESET} end"$'\n'"  ${DIM}j/k${RESET} move  ${DIM}⏎${RESET} open"$'\n'
+  FRAME+=$'\n'"  ${DIM}n${RESET} new  ${DIM}d${RESET} end"$'\n'"  ${DIM}R${RESET} resume all"$'\n'"  ${DIM}j/k${RESET} move  ${DIM}⏎${RESET} open"$'\n'
 }
 
 # Redraw only when something changed, so an idle sidebar produces no output
@@ -185,17 +191,21 @@ show_task() {
     return 0
   fi
   agent_pane="$(tmux list-panes -t "=$SESSION:$win" -F '#{pane_id}' 2>/dev/null | head -1)"
-  if [ -z "$agent_pane" ]; then
-    run_dev_session --task "$n"
+  local first_cmd
+  first_cmd="$(tmux display-message -p -t "${agent_pane:-%0}" '#{pane_current_command}' 2>/dev/null)"
+  case "$first_cmd" in zsh|bash|sh|fish|-zsh|-bash) first_cmd="" ;; esac
+  if [ -z "$agent_pane" ] || [ -z "$first_cmd" ]; then
+    MSG="restarting $n..."; last_frame=""; build_frame; draw
+    if [ -n "$agent_pane" ]; then run_dev_session --task-resume; else run_dev_session --task "$n"; fi
     agent_pane="$(tmux list-panes -t "=$SESSION:$win" -F '#{pane_id}' 2>/dev/null | head -1)"
-    if [ -z "$agent_pane" ]; then
-      [ -n "$MSG" ] || MSG="could not reopen $n"
-      return 0
-    fi
+    [ -n "$agent_pane" ] || return 0
+    MSG="restarted $n"
   fi
   if [ -z "$PLACEHOLDER" ]; then
     PLACEHOLDER="$(tmux list-panes -t "=$SESSION:ai" -F '#{pane_id}' 2>/dev/null | grep -vx "${TMUX_PANE:-}" | head -1)"
     [ -n "$PLACEHOLDER" ] || { MSG="no right pane to swap into"; return 0; }
+    # Lets dev-session tell this shell from a task's agent pane after a restore
+    tmux set-option -p -t "$PLACEHOLDER" @placeholder 1 2>/dev/null || true
   fi
   unshow
   tmux swap-pane -d -s "$agent_pane" -t "$PLACEHOLDER" && SHOWN="$n" && SHOWN_PANE="$agent_pane" && placeholder_cd "$REPO_ROOT/.worktrees/$n/$PREFIX"
@@ -206,12 +216,20 @@ new_task() {
   local name agent
   prompt "task name: "; name="$REPLY"
   [ -n "$name" ] || return 0
-  prompt "agent (c/p/o, ⏎=claude): "
+  # Menu sits on the rows just above the prompt line
+  local rows
+  rows="$(tmux display-message -p -t "${TMUX_PANE:-}" '#{pane_height}' 2>/dev/null || echo 24)"
+  printf '\e[%d;1H\e[K  %sc%s claude' $((rows - 4)) "$BOLD" "$RESET"
+  printf '\e[%d;1H\e[K  %sp%s copilot' $((rows - 3)) "$BOLD" "$RESET"
+  printf '\e[%d;1H\e[K  %so%s opencode' $((rows - 2)) "$BOLD" "$RESET"
+  printf '\e[%d;1H\e[K  %si%s pi' $((rows - 1)) "$BOLD" "$RESET"
+  prompt "agent [c/p/o/i] (⏎=claude): "
   case "${REPLY:-claude}" in
     c|claude) agent=claude ;;
     p|g|copilot) agent=copilot ;;
     o|opencode) agent=opencode ;;
-    *) MSG="unknown agent '$REPLY' (use c, p or o)"; return 0 ;;
+    i|pi) agent=pi ;;
+    *) MSG="unknown agent '$REPLY' (use c, p, o or i)"; return 0 ;;
   esac
   MSG="creating $name..."; last_frame=""; build_frame; draw
   run_dev_session --task "$name" "$agent"
@@ -245,6 +263,7 @@ while true; do
       j) action=down ;;
       k) action=up ;;
       r) action=refresh ;;
+      R) action=resume ;;
       n) action=new ;;
       d) action=end ;;
       $'\e')
@@ -255,13 +274,16 @@ while true; do
         esac
         ;;
     esac
-    [ "$action" = "" ] || [ "$action" = new ] || [ "$action" = end ] || MSG=""
+    [ "$action" = "" ] || [ "$action" = new ] || [ "$action" = end ] || [ "$action" = resume ] || MSG=""
     case "$action" in
       new) new_task; need_collect=1 ;;
       end) end_task; need_collect=1 ;;
       down) [ "$sel" -lt $((${#NAMES[@]} - 1)) ] && sel=$((sel + 1)) ;;
       up) [ "$sel" -gt 0 ] && sel=$((sel - 1)) ;;
       refresh) last_frame=""; need_collect=1 ;;
+      resume)
+        MSG="resuming stopped tasks..."; build_frame; draw
+        run_dev_session --task-resume; need_collect=1 ;;
       enter)
         if [ "${#NAMES[@]}" -gt 0 ]; then
           show_task "${NAMES[$sel]}"

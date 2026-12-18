@@ -3,9 +3,9 @@
 A one-command bootstrap for a Go-focused terminal development environment, built around tmux. It installs and configures the tooling, then gives each project a ready-made, persistent tmux session.
 
 **What it provides**
-- **Environment bootstrap and updates:** `install.sh` installs Homebrew, git, Go, tmux, lf, lazygit, Node, the AI assistants (Claude Code, GitHub Copilot CLI, Codex, opencode), Go tooling (`gopls`, `dlv`), vim-plug and TPM, and links the configs in this repo into place. It is safe to re-run, and `--upgrade` brings installed tools up to date.
-- **Windowed tmux sessions:** `dev-session` creates a consistent seven-window layout per project: editor with file explorer, Claude Code, GitHub Copilot CLI, opencode, a shell with Go test and lazygit panes, a debugger (delve), and an experimental `ai` window with a sidebar listing your worktree tasks (`j`/`k` to move, Enter to show the agent in the right pane, `n` new task, `d` end task).
-- **Parallel agent tasks:** `dev-session --task <name> [claude|copilot|opencode]` gives an agent its own git worktree and tmux window so several can work at once without colliding; `--task-done` cleans up. Task tabs get an idle indicator when the agent goes quiet.
+- **Environment bootstrap and updates:** `install.sh` installs Homebrew, git, Go, tmux, lf, lazygit, Node, the AI assistants (Claude Code, GitHub Copilot CLI, Codex, opencode, pi), Go tooling (`gopls`, `dlv`), vim-plug and TPM, and links the configs in this repo into place. It is safe to re-run, and `--upgrade` brings installed tools up to date.
+- **Windowed tmux sessions:** `dev-session` creates a consistent four-window layout per project: editor with file explorer, a shell with Go test and lazygit panes, a debugger (delve), and an `ai` window with a sidebar listing your worktree tasks (`j`/`k` to move, Enter to show the agent in the right pane or restart a stopped task, `n` new task, `d` end task, `R` resume all stopped tasks).
+- **Parallel agent tasks:** `dev-session --task <name> [claude|copilot|opencode|pi]` gives an agent its own git worktree and tmux window so several can work at once without colliding; `--task-resume` restarts stopped tasks with their remembered agent and `--continue`; `--task-done` cleans up. Task tabs get an idle indicator when the agent goes quiet.
 - **Session state management:** sessions persist, so you can detach and come back with everything as you left it. Re-running `dev-session` attaches to an existing session instead of creating a duplicate. Sessions can be listed, switched between, and killed individually or all at once.
 
 **Why use it**
@@ -15,7 +15,7 @@ A one-command bootstrap for a Go-focused terminal development environment, built
 
 ## Quick Start
 
-Clone the repo and run the install script — it handles Homebrew, git, Go, tmux, lf, lazygit, Node, Claude Code, Copilot CLI, Codex, opencode, Go tools, vim-plug, and all config symlinks:
+Clone the repo and run the install script — it handles Homebrew, git, Go, tmux, lf, lazygit, Node, gh, Claude Code, Copilot CLI, Codex, opencode, pi, Go tools, vim-plug, and all config symlinks:
 
 ```bash
 git clone https://github.com/Splat/devSetup ~/code/devSetup
@@ -23,7 +23,7 @@ cd ~/code/devSetup
 ./install.sh
 ```
 
-After it completes, reload your shell (`source ~/.zshrc`) and sign in to `claude`, `copilot` (`/login`), `codex` and `opencode` (`opencode auth login`) on first use, and run `:Copilot setup` once in Vim for inline completion. Vim and tmux plugins are installed automatically.
+After it completes, reload your shell (`source ~/.zshrc`) and sign in to `claude`, `copilot` (`/login`), `codex` `opencode` (`opencode auth login`) and `pi` (`/login openrouter` for OpenRouter models) on first use, and run `:Copilot setup` once in Vim for inline completion. Vim and tmux plugins are installed automatically.
 
 ### Updating an existing install
 
@@ -37,7 +37,7 @@ git pull
 ```
 
 `--upgrade` additionally:
-- runs `brew upgrade` for git, Go, tmux, lf, lazygit, node, Copilot CLI, Codex and opencode when Homebrew manages them (run `brew update` first for the newest versions)
+- runs `brew upgrade` for git, Go, tmux, lf, lazygit, node, Copilot CLI, Codex and opencode when Homebrew manages them, and `pi update` for pi (run `brew update` first for the newest versions)
 - runs `claude update` for Claude Code when it was installed outside Homebrew
 - skips tools installed some other way (for example Go from go.dev) and tells you to update them manually
 - runs `git pull` on TPM
@@ -68,14 +68,15 @@ dev-session --refresh       # add missing windows to a running session (keeps ex
                             # inside tmux it targets the current session, outside it uses this folder's name
                             # (or pass a name: dev-session --refresh ironwing-pipeline)
 dev-session --task fix-login            # new git worktree + window running claude
-dev-session --task fix-login opencode   # ...or copilot / opencode
+dev-session --task fix-login opencode   # ...or copilot / opencode / pi
+dev-session --task-resume               # reopen all stopped tasks (e.g. after a reboot)
 dev-session --task-done fix-login       # remove the worktree and window (branch kept)
 dev-session --list          # list tmux sessions
 dev-session --kill myproj   # kill "dev-myproj" (no name = current folder's session)
 dev-session --kill-all      # kill "dev" and all "dev-*" sessions
 ```
 
-**Parallel agent tasks:** run `dev-session --task <name> [claude|copilot|opencode]` from any pane (the `shell` tab works well) while the session is running. It creates `.worktrees/<name>` on a new branch `task/<name>` based on the branch you are on, and adds a `t-<name>` window with the agent on the left and, on the right, a shell over lazygit, all in the worktree directory. Each task has its own copy of the files, so several agents can work at once without touching each other or your main checkout. The tab gets the same idle indicator as the other agents. Re-running `--task` for an existing task selects its window (or reopens it and resumes the agent). `--task-done <name>` removes the worktree and window, refusing if it has uncommitted changes; the `task/<name>` branch stays so you can push it and open a PR. `.worktrees/` is added to the repo's `.git/info/exclude` automatically. Worktrees don't include untracked files such as `.env`, and parallel tasks share ports and local databases.
+**Parallel agent tasks:** run `dev-session --task <name> [claude|copilot|opencode|pi]` from any pane (the `shell` tab works well) while the session is running. It creates `.worktrees/<name>` on a new branch `task/<name>` based on the branch you are on, and adds a `t-<name>` window with the agent on the left and, on the right, a shell over lazygit, all in the worktree directory. Each task has its own copy of the files, so several agents can work at once without touching each other or your main checkout. The tab gets the same idle indicator as the other agents. Re-running `--task <name>` for an existing task selects its window, or reopens it with the same agent and resumes its conversation. `--task-done <name>` removes the worktree and window, refusing if it has uncommitted changes; the `task/<name>` branch stays so you can push it and open a PR. `.worktrees/` is added to the repo's `.git/info/exclude` automatically. **GitHub identity per repo:** `gh` and the GitHub MCP server use a token, not your SSH key, so a repo using `git@github.com-personal:` would otherwise call the API as whichever account `gh` has active. Task windows (agent and shell panes) export `GH_TOKEN` from `dev-session-gh-token`, which maps the `origin` remote's SSH host alias to a `gh` account using `~/.config/dev-session/accounts` (`github.com-personal = your-login`, one line per alias). Run `gh auth login` once per account. Remotes with no matching line keep `gh`'s active account. Commit authorship is still your git config. **pi:** `install.sh` installs it and writes a starter `~/.pi/agent/mcp.json` with the GitHub MCP server (deferred tools, token from `GH_TOKEN`) if you have none. **After a reboot/restore:** tmux restores the windows but not the processes; `dev-session` restarts the `ai` sidebar when you re-attach, and `--task-resume` (or `R` in the sidebar) restarts each task's agent with `--continue`. Worktrees don't include untracked files such as `.env`, and parallel tasks share ports and local databases.
 
 ---
 
