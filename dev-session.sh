@@ -240,8 +240,9 @@ start_task() {
 
   local agent_pane shell_pane git_pane
   agent_pane="$(tmux new-window -d -P -F '#{pane_id}' -t "=$TASK_SESSION:" -n "$win" -c "$wtdir")"
-  shell_pane="$(tmux split-window -h -l 40% -P -F '#{pane_id}' -t "$agent_pane" -c "$wtdir")"
-  git_pane="$(tmux split-window -v -l 50% -P -F '#{pane_id}' -t "$shell_pane" -c "$wtdir")"
+  # Same layout as the shell window: agent over shell on the left, lazygit full height on the right
+  git_pane="$(tmux split-window -h -l 50% -P -F '#{pane_id}' -t "$agent_pane" -c "$wtdir")"
+  shell_pane="$(tmux split-window -v -l 35% -P -F '#{pane_id}' -t "$agent_pane" -c "$wtdir")"
   tmux select-pane -t "$agent_pane" -T "$agent"
   tmux select-pane -t "$shell_pane" -T "shell"
   tmux select-pane -t "$git_pane" -T "git"
